@@ -1,0 +1,330 @@
+\documentclass[10pt,a4paper,twocolumn]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=1.8cm,top=2.2cm,bottom=2cm,columnsep=0.65cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage[dvipsnames,table]{xcolor}
+\usepackage{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,decorations.pathreplacing}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{balance}
+\usepackage{tcolorbox}
+\tcbuselibrary{skins}
+
+\definecolor{db}{HTML}{1a1a2e}
+\definecolor{sec}{HTML}{16213e}
+\definecolor{ac}{HTML}{c0392b}
+\definecolor{sg}{HTML}{27ae60}
+\definecolor{lnk}{HTML}{2c3e50}
+\definecolor{phase1}{HTML}{dbeafe}
+\definecolor{phase2}{HTML}{fee2e2}
+\definecolor{phase3}{HTML}{dcfce7}
+\definecolor{boxbg}{HTML}{f0f4f8}
+
+\hypersetup{colorlinks=true,linkcolor=lnk,citecolor=lnk,urlcolor=ac}
+\titleformat{\section}{\normalsize\bfseries\color{sec}\MakeUppercase}{\thesection}{0.7em}{}[\vspace{-2pt}]
+\titleformat{\subsection}{\normalsize\bfseries\color{sec!80}}{\thesubsection}{0.6em}{}[\vspace{-2pt}]
+\titlespacing*{\section}{0pt}{12pt}{4pt}
+\titlespacing*{\subsection}{0pt}{8pt}{3pt}
+
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\footnotesize\textsc{Subtractive Search in Tabular ML}}
+\fancyhead[R]{\footnotesize\thepage}
+\fancyfoot[C]{}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+\setlength{\intextsep}{6pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{4pt}
+\setlength{\belowcaptionskip}{2pt}
+
+\newtcolorbox{keybox}[1][]{colback=boxbg,colframe=sec!50,boxrule=0.4pt,arc=2pt,left=4pt,right=4pt,top=3pt,bottom=3pt,fonttitle=\small\bfseries,title=#1}
+
+\begin{document}
+
+% ══════════════════════════════════════════════════════════
+\twocolumn[
+\begin{center}
+\vspace{4pt}
+{\Large\bfseries\color{db} Subtractive Search in a Mature Tabular Pipeline:}
+
+\vspace{4pt}
+{\Large\bfseries\color{db} A Case Study Using Autonomous Experimentation}
+
+\vspace{10pt}
+{\normalsize Mandeep Jha}
+
+\vspace{2pt}
+{\small\color{gray} Independent Researcher\quad$\cdot$\quad March 2026}
+
+\vspace{8pt}
+\rule{0.4\textwidth}{0.3pt}
+\vspace{8pt}
+\end{center}
+
+\begin{center}
+\begin{minipage}{0.92\textwidth}
+\small\noindent
+\textbf{Abstract.}\quad
+We report a case study where an autonomous experiment loop (Karpathy's autoresearch pattern) was applied to an XGBoost pipeline for a Kaggle churn prediction task (594K rows, ROC AUC). Over 116 experiments across 3 unattended sessions (${\sim}$6--7 hours total), the agent committed 37 monotonic improvements (+0.014 AUC on a 50K subsample). Approximately half of this gain came from a single \textit{subtractive} intervention---removing target-encoded continuous variables---that was never attempted across 16 prior manual iterations (each ${\sim}$1.5--2 hours on GPU). The finding itself is not surprising to experienced practitioners: encoding continuous variables as high-cardinality categories and applying target statistics produces noise. What is notable is that a mature, actively-maintained pipeline carried this noise through 10 successive versions without it being questioned. The autonomous loop found it because it tested destructive hypotheses that the manual workflow systematically avoided. We report the data, acknowledge that the agent's subsample-tuned hyperparameters did not transfer to the full dataset (the best full-data score remained with the manually-tuned configuration), and discuss what this implies about search-direction bias in iterative ML workflows. This is a single-dataset case study; we make no generalization claims.
+\end{minipage}
+\end{center}
+\vspace{8pt}
+]
+
+% ══════════════════════════════════════════════════════════
+\section{Introduction}
+
+Iterative model development follows a predictable pattern: build a pipeline, evaluate, add a feature or model, evaluate again, keep what helps, repeat. Over many cycles, the pipeline accumulates components. Each was justified when introduced. Rarely are existing components revisited for removal---the search direction is almost exclusively additive. This note documents a case where that bias cost roughly half the available performance gain.
+
+Karpathy's autoresearch~\cite{karpathy2026}, released March 2026, automates the experiment loop: an AI agent modifies code, runs a time-boxed evaluation, commits improvements, reverts failures, and repeats without intervention. It produced an 11\% training speedup on GPT-2~\cite{fortune2026}, a 19\% quality gain at Shopify~\cite{venturebeat2026}, and 910 parallel experiments on a GPU cluster~\cite{skypilot2026}. All prior applications targeted neural networks or code optimization. We apply it to a Kaggle tabular competition (XGBoost, 594K rows, ROC AUC).
+
+Over 116 experiments across 3 unattended sessions (${\sim}$6--7 hours), the agent found +0.014 AUC on a 50K subsample. Approximately half came from one subtractive intervention---removing target-encoded continuous variables---that was never attempted across 16 prior manual iterations (each ${\sim}$1.5--2 hours on GPU). The finding itself is not surprising to practitioners; the point is that an actively-maintained pipeline carried this noise through 10 successive versions without it being questioned. The contribution is behavioral, not algorithmic: it is about search-direction bias in iterative optimization, not a new modeling technique. We make no generalization claims beyond this single dataset.
+
+% ══════════════════════════════════════════════════════════
+\section{Setup}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    node distance=0.3cm,
+    step/.style={rectangle,rounded corners=2pt,draw=sec!60,fill=sec!8,font=\tiny,minimum width=1.5cm,minimum height=0.4cm,align=center},
+    arr/.style={-{Stealth[length=1.5mm]},sec!50},
+]
+    \node[font=\scriptsize\bfseries\color{sec}] (tl) {Manual workflow};
+    \node[step,below=0.15cm of tl] (t1) {Hypothesis};
+    \node[step,below=of t1] (t2) {Code};
+    \node[step,below=of t2] (t3) {Run};
+    \node[step,below=of t3] (t4) {Evaluate};
+    \node[step,below=of t4] (t5) {Decide};
+    \draw[arr] (t1)--(t2); \draw[arr] (t2)--(t3);
+    \draw[arr] (t3)--(t4); \draw[arr] (t4)--(t5);
+    \draw[arr,rounded corners] (t5.west) -- +(-0.3,0) |- (t1.west);
+    \node[font=\tiny\color{ac},below=0.05cm of t5] {16 iters, additive only};
+
+    \node[font=\scriptsize\bfseries\color{sec},right=2cm of tl] (al) {Autonomous loop};
+    \node[step,below=0.15cm of al,fill=sg!10,draw=sg!50] (a1) {Read};
+    \node[step,below=of a1,fill=sg!10,draw=sg!50] (a2) {Modify};
+    \node[step,below=of a2,fill=sg!10,draw=sg!50] (a3) {Run};
+    \node[step,below=of a3,fill=sg!10,draw=sg!50] (a4) {Better?};
+    \node[step,below left=0.25cm and -0.1cm of a4,fill=sg!20,draw=sg!60,font=\tiny\bfseries] (a5) {Keep};
+    \node[step,below right=0.25cm and -0.1cm of a4,fill=ac!10,draw=ac!40,font=\tiny\bfseries] (a6) {Revert};
+    \draw[arr] (a1)--(a2); \draw[arr] (a2)--(a3); \draw[arr] (a3)--(a4);
+    \draw[-{Stealth[length=1.5mm]},sg!70] (a4)--(a5);
+    \draw[-{Stealth[length=1.5mm]},ac!70] (a4)--(a6);
+    \draw[arr,rounded corners,sg!50] (a5.west) -- +(-0.4,0) |- (a1.west);
+    \draw[arr,rounded corners,ac!40] (a6.east) -- +(0.4,0) |- (a1.east);
+    \node[font=\tiny\color{sg!70!black},below=0.3cm of a5] {116 exps, both directions};
+
+    \draw[dashed,gray!30] ($(tl.east)+(0.85,0.15)$) -- ($(t5.east)+(0.85,-0.2)$);
+\end{tikzpicture}
+\caption{The manual workflow was exclusively additive. The autonomous loop tested both directions.}
+\label{fig:workflow}
+\end{figure}
+
+\subsection{Task}
+Kaggle Playground Series S6E3: binary churn prediction. 594K training rows, 255K test rows, 3 numeric + 16 categorical features. Metric: ROC AUC. Public LB rank\,1: 0.91758.
+
+\subsection{Manual Baseline (V1--V16)}
+Over 16 iterations (each ${\sim}$1.5--2 hours on Kaggle T4 GPU), a pipeline was built with 194 features after target encoding expansion: frequency encoding, digit-level features, n-gram interactions, distributional features from the original 7K-row Telco dataset, and---critically---target-encoded continuous-to-categorical conversions. XGBoost hyperparameters were tuned via Optuna. Best OOF AUC: 0.9193. Best Kaggle LB: 0.91760. Every iteration added components; none removed any.
+
+\subsection{Autonomous Loop}
+Karpathy's autoresearch pattern~\cite{karpathy2026}: an AI agent (Claude Code) modifies \texttt{train.py}, runs a fixed evaluator (\texttt{evaluate.py}: 50K stratified subsample, 5-fold CV, OOF ROC AUC), and commits if AUC improves or reverts if not. Three sessions, ${\sim}$6--7 hours total, no intervention within sessions.
+
+\textbf{Important caveat:} The manual baseline was tuned on the full 594K dataset with GPU. The autonomous loop optimized on a 50K subsample with CPU. These are not equivalent evaluation regimes. We discuss the transfer gap in Section~\ref{sec:transfer}.
+
+% ══════════════════════════════════════════════════════════
+\section{Results}
+
+\begin{table}[H]
+\centering\scriptsize
+\caption{Experiment summary (on 50K subsample).}
+\label{tab:summary}
+\begin{tabular}{@{}lr@{}}
+\toprule
+Total experiments & 116 \\
+Committed (improved) & 37\quad(31.9\%) \\
+Reverted & 79\quad(68.1\%) \\
+Wall-clock time & $\sim$6--7\,h (3 sessions) \\
+\midrule
+Baseline subsample AUC & 0.902892 \\
+Final subsample AUC & 0.916721 \\
+Total gain (subsample) & +0.013829 \\
+\midrule
+Largest single gain (EXP\,44) & +0.006863 \\
+Largest single loss (EXP\,4) & $-$0.044550 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Phases}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    phase/.style={rectangle,rounded corners=3pt,draw,minimum height=0.6cm,align=center,font=\scriptsize},
+]
+    \node[phase,fill=phase1,draw=blue!30,minimum width=2.5cm] (p1) at (0,0) {\textbf{Phase 1}\\EXP 1--43\\+0.0061};
+    \node[phase,fill=phase2,draw=ac!40,minimum width=0.9cm,right=0.1cm of p1] (p2) {\textbf{P2}\\44\\+0.0069};
+    \node[phase,fill=phase3,draw=sg!40,minimum width=2.5cm,right=0.1cm of p2] (p3) {\textbf{Phase 3}\\EXP 45--116\\+0.0009};
+    \node[font=\tiny\color{gray},below=0.1cm of p1] {Hyperparameter tuning};
+    \node[font=\tiny\color{ac},below=0.1cm of p2] {Removal};
+    \node[font=\tiny\color{gray},below=0.1cm of p3] {Re-tuning};
+\end{tikzpicture}
+\caption{Phase 2 (one experiment) exceeded Phase 1 (43 experiments) in total AUC gain on the subsample.}
+\label{fig:phases}
+\end{figure}
+
+\textbf{Phase 1} (43 experiments, +0.0061): Standard hyperparameter optimization. \textbf{Phase 2} (1 experiment, +0.0069): Removal of target-encoded continuous variables. \textbf{Phase 3} (72 experiments, +0.0009): Re-tuning on the cleaned feature set.
+
+The improvement is concentrated: 94\% of total gain came from the first 44 experiments. The last 72 contributed 6\%. The agent did not detect convergence and continued past the point of meaningful returns.
+
+\subsection{Attribution}
+
+\begin{table}[H]
+\centering\scriptsize
+\caption{Gain by experiment category (subsample).}
+\label{tab:attribution}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccr@{}}
+\toprule
+\textbf{Category} & \textbf{Tried} & \textbf{Kept} & \textbf{Rate} & \textbf{$\Delta$AUC} \\
+\midrule
+Hyperparam.\ tuning & 72 & 29 & 40\% & +0.0068 \\
+\rowcolor{ac!8} Feature removal & 18 & 3 & 17\% & +0.0069 \\
+Feature addition & 17 & 4 & 24\% & +0.0001 \\
+Ensemble & 3 & 0 & 0\% & 0 \\
+\midrule
+\textbf{Total} & \textbf{116} & \textbf{37} & & \textbf{+0.0138} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Feature removal: 15\% of experiments, ${\sim}$50\% of gain. But this is dominated by one event (EXP\,44). We do not have evidence that subtractive search is generally more productive---only that it was in this instance.
+
+% ── Figure: AUC Progress ──
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.94\textwidth]{figures/auc_progress.png}
+\caption{AUC trajectory on the 50K subsample. \textbf{Top:} Monotonic improvement across 37 commits. The step-change at commit 16 (EXP\,44) is visually dominant---most of the paper's story is in that one red band. \textbf{Middle:} Incremental gain per commit. \textbf{Bottom:} Attribution by category. The story is concentrated in one event; later gains are marginal and may partially reflect evaluator noise on the subsample.}
+\label{fig:progress}
+\end{figure*}
+
+% ══════════════════════════════════════════════════════════
+\section{The Central Finding}
+
+\subsection{What Was Removed}
+
+The baseline included \texttt{CAT\_tenure}, \texttt{CAT\_MonthlyCharges}, \texttt{CAT\_TotalCharges}: continuous values converted to strings and target-encoded. Each variable had thousands of unique values, so each ``category'' contained 1--5 training samples. Target statistics (mean, std, min, max) computed on 1--5 samples are noise. This produced 15 noise features (12 TE statistics + 3 raw categoricals).
+
+This is not a subtle finding. Any experienced practitioner reviewing the pipeline would likely flag it. The point is that it was \textit{not flagged} across 10 successive versions of active development (V7--V16).
+
+\subsection{Why It Was Not Flagged Manually}
+
+Three factors:
+
+\textbf{Additive momentum.} Each iteration built on the previous one. Features introduced in V7 were inherited by V8--V16 without re-evaluation. The search direction was exclusively additive: more features, more models, more folds.
+
+\textbf{Conceptual plausibility.} Target-encoding tenure ``makes sense''---tenure has a non-linear relationship with churn. The error was in the implementation (string casting creates too many categories), not the concept.
+
+\textbf{No systematic ablation.} The manual workflow never ran a feature group ablation study. Each version was evaluated as a whole, making it difficult to isolate the contribution (or cost) of individual components.
+
+\subsection{The Post-Cleanup Architecture Shift}
+
+After removing the noise features, re-tuning converged to a different configuration:
+
+\begin{table}[H]
+\centering\scriptsize
+\caption{Hyperparameters before/after cleanup (subsample).}
+\label{tab:flip}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccl@{}}
+\toprule
+\textbf{Param} & \textbf{Pre} & \textbf{Post} & \textbf{Interpretation} \\
+\midrule
+\texttt{max\_depth} & 8 & 4 & Less depth needed \\
+\texttt{min\_child\_wt} & 8 & 1 & Less overfit risk \\
+\texttt{colsample} & 0.22 & 0.09 & Forces tree diversity \\
+\texttt{reg\_alpha} & 3.5 & 3.0 & Less L1 needed \\
+\texttt{reg\_lambda} & 1.5 & 1.0 & Less L2 needed \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+With noisy features, the model needed depth to find signal through noise and regularization to avoid overfitting to noise. Without noise, shallow trees with minimal regularization performed better. These are different local optima. This interaction means that hyperparameter tuning before feature cleanup converges to a suboptimal configuration.
+
+\textbf{Caveat:} This shift was observed on the 50K subsample. On the full dataset, the subsample-tuned configuration (\texttt{depth=4, colsample=0.09}) underperformed the manually-tuned one (\texttt{depth=5, colsample=0.32}). The architecture flip may be partially an artifact of the smaller evaluation dataset.
+
+
+% ══════════════════════════════════════════════════════════
+\section{Transfer and Failure Modes}
+\label{sec:transfer}
+
+When deployed on the full 594K dataset (Kaggle T4 GPU), the agent's configuration (V18) scored 0.91809 OOF---below the manually-tuned V11 at 0.91928. The agent's hyperparameters (\texttt{depth=4}, \texttt{colsample=0.09}) were over-regularized for $12\times$ more data. Feature cleanup decisions transferred because they address a structural problem; regularization strength did not.
+
+This is the paper's most important negative result: \textbf{the loop found structural improvements while simultaneously overfitting the proxy evaluator.} A hybrid (V19) combining manually-tuned hyperparameters with the agent's cleaned features tests whether the structural insight survives independently.
+
+Notable failures: CatBoost (0.804---TE pipeline strips categoricals), LightGBM (0.891, same issue), 3-way N-grams (0.902, too sparse), seed averaging (0.908, averaged away signal). Ensembles had a 0\% commit rate across 3 attempts.
+
+% ── Dashboard: placed here to fill the page properly ──
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.94\textwidth]{figures/dashboard.png}
+\caption{Full experiment landscape. \textbf{Top:} All 116 experiments. The improvement is visually dominated by one step-change at EXP\,44. \textbf{Middle-left:} Success rates by category. \textbf{Middle-right:} Bimodal score distribution. \textbf{Bottom-left:} Delta from running best. \textbf{Bottom-right:} Hyperparameter evolution showing the post-EXP\,44 discontinuity.}
+\label{fig:dashboard}
+\end{figure*}
+
+% ══════════════════════════════════════════════════════════
+\section{Limitations}
+
+This is a single-dataset case study with significant methodological caveats:
+
+\begin{enumerate}[nosep,leftmargin=14pt,itemsep=2pt]
+\item \textbf{One dataset, one pipeline.} We cannot claim autonomous loops generally find subtractive interventions. This may be an artifact of this pipeline's history.
+\item \textbf{Non-comparable evaluation.} The manual baseline used full-data GPU; the loop used a 50K CPU subsample. This is a workflow comparison, not a controlled experiment.
+\item \textbf{No alternative baselines.} We did not compare against scripted backward elimination, random feature-drop search, or Bayesian optimization. A deterministic ablation sweep might have found the same noise features.
+\item \textbf{Concentrated result.} 94\% of improvement came from one experiment. Later gains may partially reflect evaluator noise. No variance estimates were performed.
+\item \textbf{No stopping criterion.} 72 experiments ran after 94\% of gains were captured.
+\item \textbf{Transfer gap.} The agent's full configuration did not beat the manual baseline on the full dataset.
+\end{enumerate}
+
+\section{Discussion}
+
+The useful takeaway from this case study is narrow:
+
+\textbf{Iterative ML workflows have an additive bias.} Each version builds on the last. Components introduced early become load-bearing walls that are never questioned. This is not irrational---retesting every prior decision at every iteration is expensive. But it means that noisy components can survive for many iterations if they were plausible when introduced.
+
+\textbf{Autonomous loops do not share this bias.} The loop treats addition and deletion symmetrically because it has no memory of why a feature was introduced. This is a behavioral property of the search process, not a capability of the underlying model.
+
+\textbf{This does not prove LLM agents are necessary.} A scripted backward-elimination pass over feature groups would likely have found the same noise features. The agent's advantage in this case was not intelligence but completeness: it tested destructive hypotheses that the manual workflow skipped. Whether an LLM agent is the right tool for this, versus simpler automated ablation, is an open question we do not resolve.
+
+\textbf{The proxy evaluator problem is real.} The agent optimized a 50K subsample and found both a genuine structural improvement (feature cleanup) and a proxy-specific optimum (extreme regularization). Separating transferable insights from proxy-specific tuning is the practitioner's responsibility, not the agent's.
+
+% ══════════════════════════════════════════════════════════
+\section{Conclusion}
+
+In one Kaggle tabular pipeline, an autonomous experiment loop found a subtractive intervention---removing noisy target-encoded continuous variables---that the manual workflow never attempted across 16 iterations. This single removal accounted for roughly half the subsample AUC improvement. The full agent configuration did not beat the manual baseline on the full dataset; only the structural finding transferred.
+
+The contribution is a workflow observation, not a modeling advance: iterative development accumulates components and rarely tests their removal. An autonomous loop, lacking attachment to inherited decisions, naturally explores both directions. Whether this observation generalizes beyond one dataset and one pipeline remains to be tested.
+
+\balance
+\begin{thebibliography}{6}
+\footnotesize
+\bibitem{karpathy2026} A.~Karpathy. autoresearch. GitHub, March 2026. \url{https://github.com/karpathy/autoresearch}
+\bibitem{fortune2026} Fortune. The Karpathy Loop: 700 experiments, 2 days, and a glimpse of where AI is heading. March 17, 2026.
+\bibitem{venturebeat2026} VentureBeat. Andrej Karpathy's new open source `autoresearch' lets you run hundreds of AI experiments a night. March 10, 2026.
+\bibitem{skypilot2026} SkyPilot Blog. Scaling Karpathy's Autoresearch: What Happens When the Agent Gets a GPU Cluster. March 18, 2026.
+\bibitem{newstack2026} The New Stack. Andrej Karpathy's 630-line Python script ran 50 experiments overnight without any human input. March 14, 2026.
+\bibitem{kaggle2026} Kaggle. Playground Series---Season 6, Episode 3. \url{https://kaggle.com/competitions/playground-series-s6e3}
+\end{thebibliography}
+
+\end{document}
